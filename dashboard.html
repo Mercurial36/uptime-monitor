@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Uptime Monitor</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #1a2129; --border: #2a3441;
+    --text: #e6edf3; --muted: #8b98a5; --green: #3fb950;
+    --red: #f85149; --yellow: #d29922; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 24px;
+  }
+  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+  h1 { font-size: 20px; }
+  h1 span { color: var(--accent); }
+  .add-form { display: flex; gap: 8px; flex-wrap: wrap; }
+  .add-form input, .add-form select {
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    padding: 8px 10px; border-radius: 6px; font-size: 13px;
+  }
+  .add-form input:focus, .add-form select:focus { outline: none; border-color: var(--accent); }
+  button {
+    background: var(--accent); color: #fff; border: none; border-radius: 6px;
+    padding: 8px 14px; font-size: 13px; cursor: pointer;
+  }
+  button:hover { opacity: .85; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+  button.ghost:hover { color: var(--text); border-color: var(--muted); }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px 18px; margin-bottom: 14px;
+  }
+  .card-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .dot.up { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.down { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .dot.unknown { background: var(--muted); }
+  .name { font-weight: 600; font-size: 15px; cursor: pointer; }
+  .name:hover { text-decoration: underline; }
+  .url { color: var(--muted); font-size: 12px; word-break: break-all; }
+  .stats { display: flex; gap: 18px; margin-left: auto; align-items: center; flex-wrap: wrap; }
+  .stat { text-align: right; }
+  .stat .val { font-size: 15px; font-weight: 600; }
+  .stat .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .val.good { color: var(--green); } .val.bad { color: var(--red); }
+  .strip { display: flex; gap: 2px; margin-top: 12px; }
+  .strip .pip { flex: 1; height: 22px; border-radius: 3px; background: var(--border); cursor: default; }
+  .pip.up { background: rgba(63,185,80,.7); }
+  .pip.down { background: rgba(248,81,73,.7); }
+  .pip:hover { outline: 2px solid var(--text); }
+  .card-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .detail { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 14px; display: none; }
+  .detail.open { display: block; }
+  .detail h3 { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  .chart-wrap { position: relative; }
+  canvas { width: 100%; height: 160px; display: block; background: var(--bg); border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12.5px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; text-transform: uppercase; font-size: 11px; letter-spacing: .05em; }
+  .empty { text-align: center; color: var(--muted); padding: 60px 20px; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--red); color: #fff; padding: 10px 18px; border-radius: 8px; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>&#9679;</span> Uptime Monitor</h1>
+  <form class="add-form" id="add-form">
+    <input name="name" placeholder="Name" required style="width:140px">
+    <input name="url" type="url" placeholder="https://example.com" required style="width:240px">
+    <select name="interval_seconds">
+      <option value="60">Every 1 min</option>
+      <option value="300">Every 5 min</option>
+      <option value="900">Every 15 min</option>
+      <option value="3600">Every hour</option>
+    </select>
+    <button type="submit">Add target</button>
+  </form>
+</header>
+
+<div id="targets"></div>
+<div id="empty" class="empty card" style="display:none">No targets yet. Add one above.</div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const openDetails = new Set();
+const fmtTime = ts => new Date(ts * 1000).toLocaleString();
+const fmtAgo = ts => {
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return Math.round(s) + 's ago';
+  if (s < 3600) return Math.round(s / 60) + 'm ago';
+  return Math.round(s / 3600) + 'h ago';
+};
+
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.style.display = 'block';
+  setTimeout(() => t.style.display = 'none', 4000);
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+$('#add-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await api('/api/targets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: f.get('name'), url: f.get('url'), interval_seconds: +f.get('interval_seconds') }),
+    });
+    e.target.reset();
+    await refresh();
+  } catch (err) { toast('Failed to add: ' + err.message); }
+});
+
+async function toggle(id, enabled) {
+  try {
+    await api(`/api/targets/${id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    await refresh();
+  } catch (err) { toast('Failed: ' + err.message); }
+}
+
+async function remove(id, name) {
+  if (!confirm(`Delete "${name}" and its check history?`)) return;
+  try { await api(`/api/targets/${id}`, { method: 'DELETE' }); await refresh(); }
+  catch (err) { toast('Failed: ' + err.message); }
+}
+
+async function toggleDetail(id) {
+  openDetails.has(id) ? openDetails.delete(id) : openDetails.add(id);
+  await refresh();
+}
+
+function pip(title, cls) { return `<div class="pip ${cls}" title="${title}"></div>`; }
+
+function detailHtml(t) {
+  const checks = t.recent;
+  if (!checks.length) return '<h3>No checks recorded yet.</h3>';
+  const pips = checks.map(c =>
+    pip(`${fmtTime(c.ts)} — ${c.up ? 'UP ' + (c.status_code ?? '') : 'DOWN'} ${c.latency_ms != null ? c.latency_ms + 'ms' : ''}`,
+        c.up ? 'up' : 'down')).join('');
+  const rows = [...checks].reverse().slice(0, 15).map(c => `
+    <tr><td>${fmtTime(c.ts)}</td>
+        <td style="color:${c.up ? 'var(--green)' : 'var(--red)'}">${c.up ? 'UP' : 'DOWN'}</td>
+        <td>${c.status_code ?? '—'}</td>
+        <td>${c.latency_ms != null ? c.latency_ms + ' ms' : '—'}</td></tr>`).join('');
+  return `<h3>Last ${checks.length} checks &middot; click a pip for details</h3>
+    <div class="strip">${pips}</div>
+    <table><thead><tr><th>Time</th><th>Status</th><th>Code</th><th>Latency</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function render(targets) {
+  const box = $('#targets');
+  $('#empty').style.display = targets.length ? 'none' : 'block';
+  box.innerHTML = targets.map(t => {
+    const state = !t.enabled ? 'unknown' : t.current_up === null ? 'unknown' : t.current_up ? 'up' : 'down';
+    const stateText = state === 'unknown' ? (t.enabled ? 'waiting…' : 'paused')
+      : t.current_up ? `UP (${t.current_status})` : 'DOWN';
+    const detail = openDetails.has(t.id)
+      ? `<div class="detail open" id="detail-${t.id}">loading…</div>` : '';
+    return `<div class="card">
+      <div class="card-head">
+        <div class="dot ${state}"></div>
+        <div>
+          <div class="name" onclick="toggleDetail(${t.id})">${escapeHtml(t.name)}</div>
+          <div class="url">${escapeHtml(t.url)}</div>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="val ${state === 'up' ? 'good' : state === 'down' ? 'bad' : ''}">${stateText}</div><div class="lbl">current</div></div>
+          <div class="stat"><div class="val">${t.uptime_pct != null ? t.uptime_pct + '%' : '—'}</div><div class="lbl">uptime 24h</div></div>
+          <div class="stat"><div class="val">${t.avg_latency_ms != null ? t.avg_latency_ms + 'ms' : '—'}</div><div class="lbl">avg latency</div></div>
+        </div>
+      </div>
+      ${t.recent.length && !openDetails.has(t.id)
+        ? `<div class="strip">${t.recent.map(c => pip(fmtTime(c.ts), c.up ? 'up' : 'down')).join('')}</div>` : ''}
+      <div class="card-actions">
+        <button class="ghost" onclick="toggle(${t.id}, ${!t.enabled})">${t.enabled ? 'Pause' : 'Resume'}</button>
+        <button class="ghost" onclick="remove(${t.id}, '${escapeHtml(t.name).replace(/'/g, "\\'")}')">Delete</button>
+      </div>
+      ${detail}
+    </div>`;
+  }).join('');
+
+  for (const id of openDetails) {
+    const el = document.getElementById('detail-' + id);
+    if (!el) continue;
+    api(`/api/targets/${id}/checks?hours=24`).then(d => { el.innerHTML = detailHtmlFull(d); })
+      .catch(e => { el.innerHTML = '<h3 style="color:var(--red)">' + e.message + '</h3>'; });
+  }
+}
+
+function detailHtmlFull(d) {
+  const checks = d.checks;
+  if (!checks.length) return '<h3>No checks recorded yet.</h3>';
+  const pips = checks.slice(-200).map(c =>
+    pip(`${fmtTime(c.ts)} — ${c.up ? 'UP ' + (c.status_code ?? '') : 'DOWN'} ${c.latency_ms != null ? c.latency_ms + 'ms' : ''}`,
+        c.up ? 'up' : 'down')).join('');
+  const rows = [...checks].reverse().slice(0, 20).map(c => `
+    <tr><td>${fmtTime(c.ts)}</td>
+        <td style="color:${c.up ? 'var(--green)' : 'var(--red)'}">${c.up ? 'UP' : 'DOWN'}</td>
+        <td>${c.status_code ?? '—'}</td>
+        <td>${c.latency_ms != null ? c.latency_ms + 'ms' : '—'}</td></tr>`).join('');
+  return `<h3>24h &middot; uptime ${d.uptime_pct ?? '—'}% &middot; avg latency ${d.avg_latency_ms ?? '—'}ms</h3>
+    <div class="strip">${pips}</div>
+    <table><thead><tr><th>Time</th><th>Status</th><th>Code</th><th>Latency</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, m =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+async function refresh() {
+  const data = await api('/api/status');
+  render(data);
+}
+
+refresh();
+setInterval(() => refresh().catch(() => {}), 10000);
+</script>
+</body>
+</html>

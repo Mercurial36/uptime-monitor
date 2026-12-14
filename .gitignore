@@ -1,0 +1,12 @@
+monitor.db
+monitor.db-wal
+monitor.db-shm
+__pycache__/
+*.pyc
+.sst
+_roots_dump.txt
+_root_dump.txt
+_root_list.txt
+_avg_root.txt
+_export_certs.py
+ca_windows.pem
